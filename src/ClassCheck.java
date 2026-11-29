@@ -2,10 +2,16 @@ import java.awt.BorderLayout; // layout for placing parts of a window
 import java.awt.Component; // a parent window/component for dialogs
 import java.awt.Dimension; // width and height of a component
 import java.awt.FlowLayout; // layout that places buttons in a row
-import java.awt.Frame; // a window (used as the owner of dialogs)
 import java.awt.GridLayout; // layout that places components in a grid
+import java.awt.Point; // x and y position of a window
+import java.awt.SecondaryLoop; // lets a window wait until it is closed
+import java.awt.Toolkit; // gives access to the event queue
 import java.awt.event.ActionEvent; // describes a button click
 import java.awt.event.ActionListener; // lets a class react to button clicks
+import java.awt.event.ComponentAdapter; // reacts to a window being moved
+import java.awt.event.ComponentEvent; // describes a window move
+import java.awt.event.WindowAdapter; // reacts to a window being closed
+import java.awt.event.WindowEvent; // describes a window closing
 import java.io.File; // used to show where the CSV file was saved
 import java.io.FileNotFoundException; // thrown when a file cannot be created
 import java.io.PrintWriter; // writes text into a file
@@ -22,7 +28,7 @@ import java.util.Date; // current date and time
 import java.util.Random; // random numbers for picking a student
 import javax.swing.BorderFactory; // adds empty space around components
 import javax.swing.JButton; // clickable button
-import javax.swing.JDialog; // pop-up window
+import javax.swing.JFrame; // a normal window (has minimize, maximize and resize)
 import javax.swing.JLabel; // text label
 import javax.swing.JOptionPane; // ready-made message and input dialogs
 import javax.swing.JPanel; // container that groups components
@@ -338,27 +344,9 @@ class InputHelper {
         return index;
     }
 
-    // shows a read-only table (with a heading above it) in a message window
+    // shows a read-only table (with a heading above it) in a resizable window
     public static void showTable(String heading, String[] headers, String[][] rows) {
-        DefaultTableModel model = new DefaultTableModel(rows, headers) {
-            public boolean isCellEditable(int row, int column) {
-                return false; // the user cannot type inside the table
-            }
-        };
-        JTable table = new JTable(model);
-        table.setRowHeight(24);
-        table.getColumnModel().getColumn(0).setPreferredWidth(40);
-        if (headers.length > 1) {
-            table.getColumnModel().getColumn(1).setPreferredWidth(220);
-        }
-
-        JScrollPane scroll = new JScrollPane(table);
-        scroll.setPreferredSize(new Dimension(780, 340));
-
-        JPanel panel = new JPanel(new BorderLayout(0, 8));
-        panel.add(new JLabel(toHtml(heading)), BorderLayout.NORTH);
-        panel.add(scroll, BorderLayout.CENTER);
-        JOptionPane.showMessageDialog(null, panel, "ClassCheck", JOptionPane.PLAIN_MESSAGE);
+        new TableWindow(heading, headers, rows).open();
     }
 
     // turns normal text (with \n line breaks) into HTML so a JLabel can show many lines
@@ -411,14 +399,102 @@ class InputHelper {
     }
 }
 
+/* base class of every window of the program. It is a JFrame, so it has the
+ * minimize, maximize and resize controls. showWindow() shows the window and waits
+ * until it is closed (the same behavior a modal dialog had).
+ * The window is NOT centered: the first one is placed by the operating system, and
+ * the next windows open where the previous window was last moved to. */
+class AppWindow extends JFrame {
+
+    private static Point lastLocation = null; // last place the user left a window
+
+    public AppWindow(String title) {
+        super(title);
+        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        setResizable(true);
+
+        // remember where the user moves the window (ignore minimized / maximized states)
+        addComponentListener(new ComponentAdapter() {
+            public void componentMoved(ComponentEvent e) {
+                if (getExtendedState() == NORMAL && getX() > -10000) {
+                    lastLocation = getLocation();
+                }
+            }
+        });
+    }
+
+    // places the window, shows it, and waits here until it is closed
+    protected void showWindow() {
+        if (lastLocation == null) {
+            setLocationByPlatform(true); // let the operating system choose (not centered)
+        } else {
+            setLocation(lastLocation);
+        }
+
+        final SecondaryLoop loop = Toolkit.getDefaultToolkit().getSystemEventQueue().createSecondaryLoop();
+        addWindowListener(new WindowAdapter() {
+            public void windowClosed(WindowEvent e) {
+                loop.exit(); // the window was closed, so continue the program
+            }
+        });
+        setVisible(true);
+        loop.enter(); // blocks until loop.exit() is called
+    }
+}
+
+// a resizable window that shows a read-only table (used for every record / summary)
+class TableWindow extends AppWindow implements ActionListener {
+
+    public TableWindow(String heading, String[] headers, String[][] rows) {
+        super("ClassCheck");
+
+        DefaultTableModel model = new DefaultTableModel(rows, headers) {
+            public boolean isCellEditable(int row, int column) {
+                return false; // the user cannot type inside the table
+            }
+        };
+        JTable table = new JTable(model);
+        table.setRowHeight(24);
+        table.getColumnModel().getColumn(0).setPreferredWidth(40);
+        if (headers.length > 1) {
+            table.getColumnModel().getColumn(1).setPreferredWidth(220);
+        }
+
+        JScrollPane scroll = new JScrollPane(table);
+        scroll.setPreferredSize(new Dimension(780, 340));
+
+        JLabel label = new JLabel(InputHelper.toHtml(heading));
+        label.setBorder(BorderFactory.createEmptyBorder(10, 10, 0, 10));
+
+        JButton close = new JButton("Close");
+        close.addActionListener(this);
+        JPanel bottom = new JPanel(new FlowLayout());
+        bottom.add(close);
+
+        setLayout(new BorderLayout(0, 8));
+        add(label, BorderLayout.NORTH);
+        add(scroll, BorderLayout.CENTER); // the table grows when the window is resized
+        add(bottom, BorderLayout.SOUTH);
+        pack();
+    }
+
+    public void open() {
+        showWindow();
+    }
+
+    public void actionPerformed(ActionEvent e) {
+        dispose(); // Close button
+    }
+}
+
 /* a small window with one big button per option (the easier replacement for typing a number).
- * ChoiceDialog is a JDialog and also an ActionListener, so it reacts to its own buttons. */
-class ChoiceDialog extends JDialog implements ActionListener {
+ * ChoiceDialog is an AppWindow and also an ActionListener, so it reacts to its own buttons. */
+class ChoiceDialog extends AppWindow implements ActionListener {
 
     private int selected = -1; // index of the clicked button, -1 if none
 
     public ChoiceDialog(String title, String message, String[] options) {
-        super((Frame) null, title, true); // true = modal (blocks until it is closed)
+        super(title);
 
         JLabel label = new JLabel(InputHelper.toHtml(message));
         label.setBorder(BorderFactory.createEmptyBorder(15, 20, 5, 20));
@@ -435,12 +511,11 @@ class ChoiceDialog extends JDialog implements ActionListener {
         setLayout(new BorderLayout());
         add(label, BorderLayout.NORTH);
         add(buttons, BorderLayout.CENTER);
-        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         pack();
         if (getWidth() < 360) {
             setSize(360, getHeight());
         }
-        setLocationRelativeTo(null); // center on the screen
+        setMinimumSize(getSize()); // the buttons can't be squeezed out of view
     }
 
     // runs when any button is clicked
@@ -451,7 +526,7 @@ class ChoiceDialog extends JDialog implements ActionListener {
 
     // shows the window, waits until it closes, then returns the clicked index
     public int showDialog() {
-        setVisible(true);
+        showWindow();
         return selected;
     }
 }
@@ -906,7 +981,7 @@ class Database {
 /* the TABLE (inventory style) window for the class list.
  * the user can add, edit and remove students; the list is always sorted
  * alphabetically by last name because it is reloaded from the database. */
-class StudentEditor extends JDialog implements ActionListener {
+class StudentEditor extends AppWindow implements ActionListener {
 
     private Database db;
     private ClassRecord cr;
@@ -916,7 +991,7 @@ class StudentEditor extends JDialog implements ActionListener {
     private JLabel totalLabel;
 
     public StudentEditor(Database db, ClassRecord cr) {
-        super((Frame) null, "Class List - " + cr.name, true);
+        super("Class List - " + cr.name);
         this.db = db;
         this.cr = cr;
 
@@ -950,11 +1025,9 @@ class StudentEditor extends JDialog implements ActionListener {
 
         setLayout(new BorderLayout(8, 8));
         add(top, BorderLayout.NORTH);
-        add(scroll, BorderLayout.CENTER);
+        add(scroll, BorderLayout.CENTER); // the table grows when the window is resized
         add(buttons, BorderLayout.SOUTH);
-        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
         pack();
-        setLocationRelativeTo(null);
 
         reload();
     }
@@ -969,7 +1042,7 @@ class StudentEditor extends JDialog implements ActionListener {
 
     // shows the window and waits until the user clicks Done
     public void open() {
-        setVisible(true);
+        showWindow();
     }
 
     // reloads the students from the database (already sorted) and refreshes the table
